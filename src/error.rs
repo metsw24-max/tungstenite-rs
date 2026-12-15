@@ -200,6 +200,9 @@ pub enum ProtocolError {
     /// Garbage data encountered after client request.
     #[error("Junk after client request")]
     JunkAfterRequest,
+    /// The client request declared an HTTP message body.
+    #[error("Handshake request declares a message body")]
+    RequestWithBody,
     /// Custom responses must be unsuccessful.
     #[error("Custom response must not be successful")]
     CustomResponseSuccessful,

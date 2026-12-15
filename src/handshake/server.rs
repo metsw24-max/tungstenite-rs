@@ -67,6 +67,10 @@ fn create_parts<T>(request: &HttpRequest<T>) -> Result<Builder> {
         return Err(Error::Protocol(ProtocolError::MissingSecWebSocketVersionHeader));
     }
 
+    if declares_body(request.headers()) {
+        return Err(Error::Protocol(ProtocolError::RequestWithBody));
+    }
+
     let key = request
         .headers()
         .get("Sec-WebSocket-Key")
@@ -84,6 +88,16 @@ fn create_parts<T>(request: &HttpRequest<T>) -> Result<Builder> {
         .header("Sec-WebSocket-Accept", derive_accept_key(key.as_bytes()));
 
     Ok(builder)
+}
+
+/// Whether the handshake request announces an HTTP message body.
+///
+/// The opening handshake is a `GET` without a body (RFC 6455, Section 4.1). Once the server
+/// has replied with `101` the connection carries WebSocket frames, so a declared body is never
+/// consumed as HTTP and its octets reach the frame codec instead.
+fn declares_body(headers: &HeaderMap) -> bool {
+    headers.contains_key("Transfer-Encoding")
+        || headers.get_all("Content-Length").iter().any(|len| len != "0")
 }
 
 fn is_valid_sec_websocket_key(key: &HeaderValue) -> bool {
@@ -330,6 +344,24 @@ mod tests {
         req
     }
 
+    /// A valid handshake request with `extra` (raw header lines, each `\r\n` terminated) added.
+    fn request_with_extra_headers(extra: &str) -> Request {
+        let data = format!(
+            "\
+            GET /script.ws HTTP/1.1\r\n\
+            Host: foo.com\r\n\
+            Connection: upgrade\r\n\
+            Upgrade: websocket\r\n\
+            Sec-WebSocket-Version: 13\r\n\
+            Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+            {extra}\
+            \r\n"
+        );
+
+        let (_, req) = Request::try_parse(data.as_bytes()).unwrap().unwrap();
+        req
+    }
+
     fn assert_invalid_sec_websocket_key(key: &str) {
         let req = request_with_key(key);
         let err = create_response(&req).unwrap_err();
@@ -381,6 +413,25 @@ mod tests {
     #[test]
     fn test_invalid_websocket_key_decoded_length() {
         assert_invalid_sec_websocket_key("AAAAAAAAAAAAAAAAAAAAAAAA");
+    }
+
+    #[test]
+    fn request_declaring_a_body_is_rejected() {
+        for extra in [
+            "Content-Length: 5\r\n",
+            "Transfer-Encoding: chunked\r\n",
+            "Content-Length: 0\r\nContent-Length: 5\r\n",
+        ] {
+            let err = create_response(&request_with_extra_headers(extra)).unwrap_err();
+            assert!(matches!(err, Error::Protocol(ProtocolError::RequestWithBody)), "{extra:?}");
+        }
+    }
+
+    #[test]
+    fn request_without_a_body_is_accepted() {
+        for extra in ["", "Content-Length: 0\r\n"] {
+            assert!(create_response(&request_with_extra_headers(extra)).is_ok(), "{extra:?}");
+        }
     }
 
     #[test]
