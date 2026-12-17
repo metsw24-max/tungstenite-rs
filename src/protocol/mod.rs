@@ -717,20 +717,24 @@ impl WebSocketContext {
     #[allow(clippy::option_option)]
     fn do_close(&mut self, close: Option<CloseFrame>) -> Option<Option<CloseFrame>> {
         debug!("Received close frame: {close:?}");
+
+        // A code the peer must not put in a close frame is a protocol violation whether the
+        // peer starts the close handshake or replies to one of ours, so it is normalised
+        // before the state is looked at. (RFC 6455 7.4.1)
+        let close = close.map(|frame| {
+            if !frame.code.is_allowed() {
+                CloseFrame {
+                    code: CloseCode::Protocol,
+                    reason: Utf8Bytes::from_static("Protocol violation"),
+                }
+            } else {
+                frame
+            }
+        });
+
         match self.state {
             WebSocketState::Active => {
                 self.state = WebSocketState::ClosedByPeer;
-
-                let close = close.map(|frame| {
-                    if !frame.code.is_allowed() {
-                        CloseFrame {
-                            code: CloseCode::Protocol,
-                            reason: Utf8Bytes::from_static("Protocol violation"),
-                        }
-                    } else {
-                        frame
-                    }
-                });
 
                 let reply = Frame::close(close.clone());
                 debug!("Replying to close with {reply:?}");
@@ -849,7 +853,7 @@ impl<T> CheckConnectionReset for Result<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Message, Role, WebSocket, WebSocketConfig};
+    use super::{frame::coding::CloseCode, CloseFrame, Message, Role, WebSocket, WebSocketConfig};
     use crate::error::{CapacityError, Error};
 
     use std::{io, io::Cursor};
@@ -910,5 +914,24 @@ mod tests {
             socket.read(),
             Err(Error::Capacity(CapacityError::MessageTooLong { size: 3, max_size: 2 }))
         ));
+    }
+
+    #[test]
+    fn close_reply_with_forbidden_code() {
+        // A close frame carrying 1006, which is only ever set locally to report that no close
+        // frame arrived at all.
+        let incoming = Cursor::new(vec![0x88, 0x02, 0x03, 0xee]);
+        let mut socket = WebSocket::from_raw_socket(WriteMoc(incoming), Role::Client, None);
+
+        // Close first, so the frame above is read as the reply to our close.
+        socket.close(None).unwrap();
+
+        assert_eq!(
+            socket.read().unwrap(),
+            Message::Close(Some(CloseFrame {
+                code: CloseCode::Protocol,
+                reason: "Protocol violation".into(),
+            }))
+        );
     }
 }
