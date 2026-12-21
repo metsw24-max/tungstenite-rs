@@ -174,28 +174,30 @@ impl FrameCodec {
                 let advanced = cursor.position();
                 bytes::Buf::advance(&mut self.in_buffer, advanced as _);
 
-                if let Some((_, len)) = &self.header {
-                    // Enforce frame size limit early. Compare in u64 before
-                    // narrowing so a length above usize::MAX can't wrap on
-                    // 32-bit/wasm32 targets and slip past the check.
-                    if *len > max_size as u64 {
-                        return Err(Error::Capacity(CapacityError::MessageTooLong {
-                            size: *len as usize,
-                            max_size,
-                        }));
-                    }
-                    let len = *len as usize;
-
-                    // Reserve full message length only once, even for multiple
-                    // loops or if WouldBlock errors cause multiple fn calls.
-                    self.in_buffer.reserve(len);
-                } else {
+                if self.header.is_none() {
                     self.in_buffer.reserve(FrameHeader::MAX_SIZE);
                 }
             }
 
             if let Some((_, len)) = &self.header {
+                // Enforce the frame size limit on every call, not only on the one
+                // that parsed the header: a parsed header outlives the error, so a
+                // later call would otherwise buffer the payload unchecked. Compare
+                // in u64 before narrowing so a length above usize::MAX can't wrap
+                // on 32-bit/wasm32 targets and slip past the check.
+                if *len > max_size as u64 {
+                    return Err(Error::Capacity(CapacityError::MessageTooLong {
+                        size: *len as usize,
+                        max_size,
+                    }));
+                }
                 let len = *len as usize;
+
+                // Reserve the rest of the payload, so repeated calls (multiple
+                // loops, or WouldBlock causing multiple fn calls) ask for the same
+                // total capacity instead of growing the buffer again.
+                self.in_buffer.reserve(len.saturating_sub(self.in_buffer.len()));
+
                 if len <= self.in_buffer.len() {
                     break self.in_buffer.split_to(len);
                 }
@@ -420,6 +422,20 @@ mod tests {
             sock.read(Some(5)),
             Err(Error::Capacity(CapacityError::MessageTooLong { size: 7, max_size: 5 }))
         ));
+    }
+
+    #[test]
+    fn size_limit_stays_hit_on_the_next_read() {
+        // The header is kept after `MessageTooLong`, so a later read must report
+        // the same error instead of going on to buffer the oversized payload.
+        let raw = Cursor::new(vec![0x82, 0x07, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07]);
+        let mut sock = FrameSocket::new(raw);
+        for _ in 0..2 {
+            assert!(matches!(
+                sock.read(Some(5)),
+                Err(Error::Capacity(CapacityError::MessageTooLong { size: 7, max_size: 5 }))
+            ));
+        }
     }
 
     #[test]
