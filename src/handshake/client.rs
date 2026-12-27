@@ -390,6 +390,17 @@ mod tests {
     }
 
     #[test]
+    fn request_formatting_with_at_in_userinfo() {
+        // `http` reads the host as everything past the last `@`, so a userinfo holding a raw
+        // `@` must not leave any of itself behind in the `Host` header.
+        let request =
+            "wss://user:p@ssw0rd@localhost:9001/getCaseCount".into_client_request().unwrap();
+        let (request, key) = generate_request(request).unwrap();
+        let correct = construct_expected("localhost:9001", &key);
+        assert_eq!(&request[..], &correct[..]);
+    }
+
+    #[test]
     fn request_formatting_with_query_and_optional_path() {
         for scheme in ["ws", "wss"] {
             for (suffix, target) in [

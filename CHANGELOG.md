@@ -2,6 +2,7 @@
 * Optimise write performance particularly for partial buffer writes.
 * Add inlining hints to improve read performance.
 * Fix client handshakes for WebSocket URLs with a query string and no path.
+* Fix the client `Host` header for WebSocket URLs whose userinfo contains an `@`.
 
 # 0.30.0
 

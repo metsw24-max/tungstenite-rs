@@ -224,10 +224,10 @@ impl IntoClientRequest for &Uri {
 impl IntoClientRequest for Uri {
     fn into_client_request(self) -> Result<Request> {
         let authority = self.authority().ok_or(Error::Url(UrlError::NoHostName))?.as_str();
-        let host = authority
-            .find('@')
-            .map(|idx| authority.split_at(idx + 1).1)
-            .unwrap_or_else(|| authority);
+        // `http` ends the userinfo at the last `@` (see `Uri::host`), and that is the host
+        // this request gets dialled against and has its certificate checked for, so the
+        // `Host` header has to be cut in the same place.
+        let host = authority.rsplit_once('@').map_or(authority, |(_userinfo, host)| host);
 
         if host.is_empty() {
             return Err(Error::Url(UrlError::EmptyHostName));
